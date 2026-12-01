@@ -9,9 +9,19 @@ API_SECRET = os.getenv("APCA_API_SECRET_KEY")
 if not API_KEY or not API_SECRET:
     raise RuntimeError("Missing APCA_API_KEY_ID or APCA_API_SECRET_KEY in .env")
 
-# Watchlist: Crypto runs 24/7; Stocks run during US market hours
-CRYPTO_SYMBOLS = ["BTC/USD", "ETH/USD"]
-STOCK_SYMBOLS = ["SPY", "AAPL"]
+# Watchlist: Crypto runs 24/7; Stocks/ETFs run during US market hours
+CRYPTO_SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"]
+STOCK_SYMBOLS = [
+    "SPY",   # S&P 500 Index ETF
+    "QQQ",   # Nasdaq 100 Index ETF
+    "IWM",   # Russell 2000 Small Cap ETF
+    "AAPL",  # Apple Stock
+    "TLT",   # 20+ Year US Treasury Bonds ETF
+    "GLD",   # Gold ETF
+    "USO",   # Oil ETF
+    "UUP",   # US Dollar Index ETF (Forex proxy)
+    "FXE",   # Euro ETF (Forex proxy)
+]
 
 # Strategy parameters (EMA Crossover + RSI Filter)
 EMA_FAST = 9
