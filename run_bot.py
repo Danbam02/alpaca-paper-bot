@@ -2,8 +2,8 @@ import argparse
 import logging
 import time
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest
-from alpaca.trading.enums import OrderSide, TimeInForce
+from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest
+from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass
 
 import config
 from shield import Shield
@@ -29,7 +29,7 @@ def close_position(client: TradingClient, symbol: str, reason: str) -> None:
 def run_cycle(client: TradingClient, shield: Shield, strategy: EmaRsiStrategy) -> None:
     clock = client.get_clock()
 
-    # 1. Monitor open positions for stop-loss / take-profit
+    # 1. Monitor open positions for fallback stop-loss / take-profit (especially crypto)
     open_positions = client.get_all_positions()
     open_map = {}
     for pos in open_positions:
@@ -50,6 +50,7 @@ def run_cycle(client: TradingClient, shield: Shield, strategy: EmaRsiStrategy) -
         res = strategy.evaluate(symbol, is_crypto)
         signal = res["signal"]
         price = res["price"]
+        atr = res.get("atr", 0.0)
         reason = res["reason"]
         logger.info("%-8s | %-4s | price=%10.2f | %s", symbol, signal, price, reason)
 
@@ -67,13 +68,28 @@ def run_cycle(client: TradingClient, shield: Shield, strategy: EmaRsiStrategy) -
                 logger.warning("Calculated qty=0 for %s, skipping", symbol)
                 continue
 
-            tif = TimeInForce.GTC if is_crypto else TimeInForce.DAY
-            order_req = MarketOrderRequest(
-                symbol=symbol,
-                qty=qty,
-                side=OrderSide.BUY,
-                time_in_force=tif,
-            )
+            if is_crypto:
+                order_req = MarketOrderRequest(
+                    symbol=symbol,
+                    qty=qty,
+                    side=OrderSide.BUY,
+                    time_in_force=TimeInForce.GTC,
+                )
+            else:
+                sl_dist = atr * config.ATR_SL_MULT if atr > 0 else price * config.STOP_LOSS_PCT
+                tp_dist = atr * config.ATR_TP_MULT if atr > 0 else price * config.TAKE_PROFIT_PCT
+                sl_price = round(price - sl_dist, 2)
+                tp_price = round(price + tp_dist, 2)
+                order_req = MarketOrderRequest(
+                    symbol=symbol,
+                    qty=qty,
+                    side=OrderSide.BUY,
+                    time_in_force=TimeInForce.DAY,
+                    order_class=OrderClass.BRACKET,
+                    take_profit=TakeProfitRequest(limit_price=tp_price),
+                    stop_loss=StopLossRequest(stop_price=sl_price),
+                )
+
             try:
                 order = client.submit_order(order_data=order_req)
                 logger.info("BUY SUBMITTED %s qty=%s | id=%s", symbol, qty, order.id)

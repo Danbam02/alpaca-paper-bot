@@ -9,26 +9,21 @@ API_SECRET = os.getenv("APCA_API_SECRET_KEY")
 if not API_KEY or not API_SECRET:
     raise RuntimeError("Missing APCA_API_KEY_ID or APCA_API_SECRET_KEY in .env")
 
-# Watchlist: Crypto runs 24/7; Stocks/ETFs run during US market hours
-CRYPTO_SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"]
+# Watchlist: Filtered by 6-month backtest (dropped negative-expectancy symbols)
+CRYPTO_SYMBOLS = ["BTC/USD", "ETH/USD"]
 STOCK_SYMBOLS = [
-    "SPY",   # S&P 500 Index ETF
-    "QQQ",   # Nasdaq 100 Index ETF
-    "IWM",   # Russell 2000 Small Cap ETF
-    "AAPL",  # Apple Stock
-    "TLT",   # 20+ Year US Treasury Bonds ETF
-    "GLD",   # Gold ETF
-    "USO",   # Oil ETF
-    "UUP",   # US Dollar Index ETF (Forex proxy)
-    "FXE",   # Euro ETF (Forex proxy)
+    "USO",   # Oil ETF (PF 1.48 in 6-month backtest)
 ]
 
-# Strategy parameters (EMA Crossover + RSI Filter)
+# Strategy parameters (EMA Crossover + RSI + ADX + 1H EMA50)
 EMA_FAST = 9
 EMA_SLOW = 21
 RSI_PERIOD = 14
 RSI_OVERBOUGHT = 70.0
 RSI_OVERSOLD = 30.0
+ADX_MIN = 22.0
+ATR_SL_MULT = 1.5
+ATR_TP_MULT = 3.0
 
 # Shield (Risk Management)
 MAX_DAILY_LOSS_PCT = 0.03       # Halt new trades if account drops 3% from last_equity
