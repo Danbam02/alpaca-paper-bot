@@ -2,12 +2,12 @@ import argparse
 import logging
 import time
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import MarketOrderRequest, TakeProfitRequest, StopLossRequest
-from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass
+from alpaca.trading.requests import MarketOrderRequest
+from alpaca.trading.enums import OrderSide, TimeInForce
 
 import config
 from shield import Shield
-from strategy import EmaRsiStrategy
+from strategy import DonchianBreakoutStrategy
 from journal import log_trade
 
 logging.basicConfig(
@@ -26,38 +26,39 @@ def close_position(client: TradingClient, symbol: str, reason: str) -> None:
         logger.error("Failed to close %s: %s", symbol, e)
 
 
-def run_cycle(client: TradingClient, shield: Shield, strategy: EmaRsiStrategy) -> None:
+def run_cycle(client: TradingClient, shield: Shield, strategy: DonchianBreakoutStrategy) -> None:
     clock = client.get_clock()
 
-    # 1. Monitor open positions for fallback stop-loss / take-profit (especially crypto)
     open_positions = client.get_all_positions()
-    open_map = {}
-    for pos in open_positions:
-        open_map[pos.symbol] = pos
-        should_exit, reason = shield.check_exit_targets(pos)
-        if should_exit:
-            close_position(client, pos.symbol, reason)
+    open_map = {pos.symbol: pos for pos in open_positions}
 
-    # 2. Build active watchlist (crypto 24/7 + stocks if market open)
     watchlist = [(sym, True) for sym in config.CRYPTO_SYMBOLS]
     if clock.is_open:
         watchlist.extend((sym, False) for sym in config.STOCK_SYMBOLS)
     else:
         logger.info("US Stock market closed; scanning crypto only.")
 
-    # 3. Evaluate signals
     for symbol, is_crypto in watchlist:
         res = strategy.evaluate(symbol, is_crypto)
         signal = res["signal"]
         price = res["price"]
         atr = res.get("atr", 0.0)
         reason = res["reason"]
-        logger.info("%-8s | %-4s | price=%10.2f | %s", symbol, signal, price, reason)
+        logger.info("%-8s | %-4s | price=%10.4g | %s", symbol, signal, price, reason)
 
         norm_symbol = symbol.replace("/", "")
-        has_position = symbol in open_map or norm_symbol in open_map
+        pos_key = symbol if symbol in open_map else (norm_symbol if norm_symbol in open_map else None)
 
-        if signal == "BUY" and not has_position:
+        if pos_key:
+            should_stop, stop_reason = shield.check_exit_targets(open_map[pos_key], atr=atr)
+            if should_stop:
+                close_position(client, pos_key, stop_reason)
+                continue
+            if signal == "SELL":
+                close_position(client, pos_key, reason)
+                continue
+
+        if signal == "BUY" and not pos_key:
             allowed, gate_reason = shield.can_open_trade(symbol)
             if not allowed:
                 logger.warning("Shield blocked %s BUY: %s", symbol, gate_reason)
@@ -68,38 +69,19 @@ def run_cycle(client: TradingClient, shield: Shield, strategy: EmaRsiStrategy) -
                 logger.warning("Calculated qty=0 for %s, skipping", symbol)
                 continue
 
-            if is_crypto:
-                order_req = MarketOrderRequest(
-                    symbol=symbol,
-                    qty=qty,
-                    side=OrderSide.BUY,
-                    time_in_force=TimeInForce.GTC,
-                )
-            else:
-                sl_dist = atr * config.ATR_SL_MULT if atr > 0 else price * config.STOP_LOSS_PCT
-                tp_dist = atr * config.ATR_TP_MULT if atr > 0 else price * config.TAKE_PROFIT_PCT
-                sl_price = round(price - sl_dist, 2)
-                tp_price = round(price + tp_dist, 2)
-                order_req = MarketOrderRequest(
-                    symbol=symbol,
-                    qty=qty,
-                    side=OrderSide.BUY,
-                    time_in_force=TimeInForce.DAY,
-                    order_class=OrderClass.BRACKET,
-                    take_profit=TakeProfitRequest(limit_price=tp_price),
-                    stop_loss=StopLossRequest(stop_price=sl_price),
-                )
-
+            tif = TimeInForce.GTC if is_crypto else TimeInForce.DAY
+            order_req = MarketOrderRequest(
+                symbol=symbol,
+                qty=qty,
+                side=OrderSide.BUY,
+                time_in_force=tif,
+            )
             try:
                 order = client.submit_order(order_data=order_req)
                 logger.info("BUY SUBMITTED %s qty=%s | id=%s", symbol, qty, order.id)
                 log_trade(symbol, "BUY", qty, price, str(order.id), reason)
             except Exception as e:
                 logger.error("Order failed for %s: %s", symbol, e)
-
-        elif signal == "SELL" and has_position:
-            pos_symbol = symbol if symbol in open_map else norm_symbol
-            close_position(client, pos_symbol, reason)
 
 
 def main():
@@ -109,7 +91,7 @@ def main():
 
     client = TradingClient(config.API_KEY, config.API_SECRET, paper=True)
     shield = Shield(client)
-    strategy = EmaRsiStrategy(config.API_KEY, config.API_SECRET)
+    strategy = DonchianBreakoutStrategy(config.API_KEY, config.API_SECRET)
 
     logger.info("Bot started (paper=True). Crypto=%s Stocks=%s", config.CRYPTO_SYMBOLS, config.STOCK_SYMBOLS)
 

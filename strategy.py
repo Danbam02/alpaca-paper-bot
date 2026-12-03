@@ -38,13 +38,12 @@ def compute_adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return dx.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
 
 
-class EmaRsiStrategy:
-    """15m EMA(9/21) + RSI(14) + ADX(14) > 22 + 1H EMA(50) trend filter + ATR stops."""
+class DonchianBreakoutStrategy:
+    """1H Donchian(20) Breakout + ADX(14) >= 20, trailing 10H low exit."""
 
     def __init__(self, api_key: str, api_secret: str):
         self.stock_data = StockHistoricalDataClient(api_key, api_secret)
         self.crypto_data = CryptoHistoricalDataClient(api_key, api_secret)
-        self.tf_15m = TimeFrame(15, TimeFrameUnit.Minute)
         self.tf_1h = TimeFrame(1, TimeFrameUnit.Hour)
 
     def fetch_bars(self, symbol: str, is_crypto: bool, timeframe: TimeFrame, days: int) -> pd.DataFrame:
@@ -76,56 +75,42 @@ class EmaRsiStrategy:
             bars = bars.xs(symbol, level="symbol")
         return bars.sort_index()
 
-    def evaluate_from_dfs(self, df_15m: pd.DataFrame, df_1h: pd.DataFrame) -> dict:
-        if df_15m.empty or len(df_15m) < 35 or df_1h.empty or len(df_1h) < 50:
-            return {"signal": "HOLD", "price": 0.0, "atr": 0.0, "reason": "Insufficient bar data"}
+    def evaluate(self, symbol: str, is_crypto: bool) -> dict:
+        df = self.fetch_bars(symbol, is_crypto, self.tf_1h, days=10 if is_crypto else 20)
+        if df.empty or len(df) < config.DONCHIAN_ENTRY + 5:
+            return {"signal": "HOLD", "price": 0.0, "atr": 0.0, "reason": "Insufficient 1H bars"}
 
-        close = df_15m["close"]
-        ema_fast = close.ewm(span=config.EMA_FAST, adjust=False).mean()
-        ema_slow = close.ewm(span=config.EMA_SLOW, adjust=False).mean()
-        rsi = compute_rsi(close, config.RSI_PERIOD)
-        atr = compute_atr(df_15m, 14)
-        adx = compute_adx(df_15m, 14)
+        close = df["close"]
+        high_n = df["high"].rolling(config.DONCHIAN_ENTRY).max().shift(1)
+        low_m = df["low"].rolling(config.DONCHIAN_EXIT).min().shift(1)
+        adx = compute_adx(df, 14)
+        atr = compute_atr(df, 14)
 
-        ema_1h_50 = df_1h["close"].ewm(span=50, adjust=False).mean()
-        htf_bullish = float(df_1h["close"].iloc[-1]) > float(ema_1h_50.iloc[-1])
-
-        curr_fast, prev_fast = float(ema_fast.iloc[-1]), float(ema_fast.iloc[-2])
-        curr_slow, prev_slow = float(ema_slow.iloc[-1]), float(ema_slow.iloc[-2])
-        curr_rsi = float(rsi.iloc[-1])
-        curr_atr = float(atr.iloc[-1])
-        curr_adx = float(adx.iloc[-1])
         price = float(close.iloc[-1])
+        curr_high_n = float(high_n.iloc[-1])
+        curr_low_m = float(low_m.iloc[-1])
+        curr_adx = float(adx.iloc[-1])
+        curr_atr = float(atr.iloc[-1])
 
-        bullish_cross = prev_fast <= prev_slow and curr_fast > curr_slow
-        bearish_cross = prev_fast >= prev_slow and curr_fast < curr_slow
-
-        if bullish_cross and curr_rsi < config.RSI_OVERBOUGHT and curr_adx >= config.ADX_MIN and htf_bullish:
+        if price > curr_high_n and curr_adx >= config.ADX_MIN:
             return {
                 "signal": "BUY",
                 "price": price,
                 "atr": curr_atr,
-                "reason": f"EMA cross + 1H bullish, ADX={curr_adx:.1f}, RSI={curr_rsi:.1f}",
+                "reason": f"1H Breakout > {curr_high_n:.4g} (ADX={curr_adx:.1f})",
             }
 
-        if bearish_cross or curr_rsi > config.RSI_OVERBOUGHT + 5:
+        if price < curr_low_m:
             return {
                 "signal": "SELL",
                 "price": price,
                 "atr": curr_atr,
-                "reason": f"EMA bearish cross or RSI={curr_rsi:.1f} overextended",
+                "reason": f"1H Trailing Low < {curr_low_m:.4g}",
             }
 
-        trend = "BULL" if curr_fast > curr_slow else "BEAR"
-        htf = "1H_UP" if htf_bullish else "1H_DN"
         return {
             "signal": "HOLD",
             "price": price,
             "atr": curr_atr,
-            "reason": f"{trend}/{htf} ADX={curr_adx:.1f} RSI={curr_rsi:.1f}",
+            "reason": f"Range [{curr_low_m:.4g} - {curr_high_n:.4g}] ADX={curr_adx:.1f}",
         }
-
-    def evaluate(self, symbol: str, is_crypto: bool) -> dict:
-        df_15m = self.fetch_bars(symbol, is_crypto, self.tf_15m, days=5 if is_crypto else 10)
-        df_1h = self.fetch_bars(symbol, is_crypto, self.tf_1h, days=15 if is_crypto else 30)
-        return self.evaluate_from_dfs(df_15m, df_1h)

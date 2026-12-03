@@ -49,11 +49,15 @@ class Shield:
             return round(raw_qty, 4)
         return float(int(raw_qty))
 
-    def check_exit_targets(self, pos) -> tuple[bool, str]:
-        """Check stop-loss / take-profit for open positions."""
+    def check_exit_targets(self, pos, atr: float = 0.0) -> tuple[bool, str]:
+        """Check ATR-based or fallback hard stop-loss; let winners trail via 10H low."""
+        entry = float(pos.avg_entry_price)
+        current = float(pos.current_price)
+        if atr > 0 and entry > 0:
+            stop_price = entry - (atr * config.ATR_SL_MULT)
+            if current <= stop_price:
+                return True, f"ATR stop-loss hit ({current:.4g} <= {stop_price:.4g})"
         unrealized_pct = float(pos.unrealized_plpc)
         if unrealized_pct <= -config.STOP_LOSS_PCT:
-            return True, f"Stop-loss hit ({unrealized_pct:.2%})"
-        if unrealized_pct >= config.TAKE_PROFIT_PCT:
-            return True, f"Take-profit hit ({unrealized_pct:.2%})"
+            return True, f"Hard stop-loss hit ({unrealized_pct:.2%})"
         return False, ""
